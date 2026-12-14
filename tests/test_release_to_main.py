@@ -32,6 +32,7 @@ def release() -> ModuleType:
 
 PUBLISHED = [
     "src/evaluate_kobo_form_images/app.py",
+    "src/evaluate_kobo_form_images/validation.py",
     "tests/test_report.py",
     ".github/workflows/ci.yml",
     ".streamlit/config.toml",
@@ -68,6 +69,8 @@ NOT_PUBLISHED = [
     ".github/ISSUE_TEMPLATE/bug_report.yml",
     "newfile.txt",
     "evaluations/custom_reasons.json",
+    "evaluations/validation/form__data.json",
+    "downloads/a.jpg",
 ]
 
 

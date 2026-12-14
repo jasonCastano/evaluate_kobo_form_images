@@ -118,6 +118,21 @@ class KoboImageClient:
         path = self._cache_path(url)
         if path.exists():
             return path.read_bytes()
+        data = to_display_jpeg(self._download(url))
+        tmp = path.with_name(f"{path.stem}.{uuid.uuid4().hex}.tmp")
+        tmp.write_bytes(data)
+        tmp.replace(path)
+        return data
+
+    def fetch_original(self, url: str) -> bytes:
+        """Return the attachment exactly as Kobo serves it (no conversion, no cache).
+
+        Raises:
+            ImageFetchError: with a :class:`FetchFailure` reason and a plain-English message.
+        """
+        return self._download(url)
+
+    def _download(self, url: str) -> bytes:
         headers = self._headers_for(url)
         try:
             response: Any = self.http.get(url, headers=headers, timeout=self.timeout)
@@ -128,11 +143,7 @@ class KoboImageClient:
             ) from None
         if not response.ok:
             raise self._failure(response.status_code, bool(headers), url)
-        data = to_display_jpeg(response.content)
-        tmp = path.with_name(f"{path.stem}.{uuid.uuid4().hex}.tmp")
-        tmp.write_bytes(data)
-        tmp.replace(path)
-        return data
+        return response.content
 
 
 def to_display_jpeg(raw: bytes, max_side: int = DISPLAY_MAX_SIDE) -> bytes:
