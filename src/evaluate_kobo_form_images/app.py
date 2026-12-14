@@ -22,6 +22,14 @@ from evaluate_kobo_form_images.evaluation import (
     EvaluationStore,
     Verdict,
 )
+from evaluate_kobo_form_images.image_download import (
+    DownloadError,
+    DownloadPlan,
+    DownloadScope,
+    check_destination,
+    plan_download,
+    run_download,
+)
 from evaluate_kobo_form_images.kobo_auth import (
     EU_SERVER,
     GLOBAL_SERVER,
@@ -37,6 +45,14 @@ from evaluate_kobo_form_images.kobo_client import (
     KoboImageClient,
 )
 from evaluate_kobo_form_images.kobo_export import ExportScan, ImageRecord, scan_export
+from evaluate_kobo_form_images.kobo_validation import (
+    KoboProject,
+    KoboValidationClient,
+    StatusUpdateError,
+    StatusUpdateErrorKind,
+    project_from_records,
+    project_from_text,
+)
 from evaluate_kobo_form_images.reasons import (
     ReasonCatalogue,
     ReasonError,
@@ -56,6 +72,17 @@ from evaluate_kobo_form_images.report_import import (
     ReportImportError,
     import_report,
 )
+from evaluate_kobo_form_images.validation import (
+    SETTABLE,
+    StatusChange,
+    StatusChangeStore,
+    Submission,
+    ValidationStatus,
+    allowed_statuses,
+    group_submissions,
+    review_state,
+    submission_key,
+)
 from evaluate_kobo_form_images.xlsform import KoboForm, parse_xlsform
 
 load_dotenv()
@@ -64,8 +91,20 @@ FORMS_DIR = Path(os.getenv("KOBO_FORMS_DIR", "forms"))
 DATA_DIR = Path(os.getenv("KOBO_DATA_DIR", "data"))
 EVALUATIONS_DIR = Path(os.getenv("EVALUATIONS_DIR", "evaluations"))
 CACHE_DIR = Path(os.getenv("IMAGE_CACHE_DIR", ".cache/images"))
+DOWNLOAD_DIR = Path(os.getenv("IMAGE_DOWNLOAD_DIR", "downloads"))
 PREFETCH_AHEAD = 3
 STATUS_FILTERS = ("All", PENDING, Verdict.VALID.value, Verdict.INVALID.value)
+APPROVED_FILTER = "Approved"
+PENDING_APPROVAL = "Pending approval"
+VALIDATION_FILTERS = ("All", APPROVED_FILTER, PENDING_APPROVAL)
+STATUS_BUTTONS = {
+    ValidationStatus.APPROVED: "✅ Approve in Kobo",
+    ValidationStatus.NOT_APPROVED: "⛔ Not approved",
+    ValidationStatus.ON_HOLD: "⏸ On hold",
+}
+NO_VALIDATION_COLUMN = (
+    "This export has no validation status column; all submissions are treated as pending."
+)
 CUSTOM_SERVER = "Custom…"
 SERVER_OPTIONS = {GLOBAL_SERVER.label: GLOBAL_SERVER, EU_SERVER.label: EU_SERVER}
 API_KEY_HELP = (
@@ -82,6 +121,11 @@ REASON_NOTICE_KEY = "reason_notice"
 REASON_WARNED_KEY = "reason_file_warned"
 MANAGE_MESSAGE_KEY = "manage_reasons_message"
 MANAGE_ERROR_KEY = "manage_reasons_error"
+PENDING_STATUS_KEY = "pending_status"
+STATUS_MESSAGE_KEY = "status_message"
+STATUS_WARNED_KEY = "status_file_warned"
+LAST_SAVED_KEY = "last_saved_key"
+DOWNLOAD_RESULT_KEY = "download_result"
 
 
 # --------------------------------------------------------------------------- loaders
@@ -317,10 +361,23 @@ def render_summary(form: KoboForm, scan: ExportScan, store: EvaluationStore) -> 
         st.warning(f"{scan.missing_uploads} image(s) have a file name but no URL in the export.")
 
 
-def filtered_records(scan: ExportScan, store: EvaluationStore) -> list[ImageRecord]:
+def _validation_match(choice: str, status: ValidationStatus) -> bool:
+    if choice == APPROVED_FILTER:
+        return status is ValidationStatus.APPROVED
+    if choice == PENDING_APPROVAL:
+        return status is not ValidationStatus.APPROVED
+    return True
+
+
+def filtered_records(
+    scan: ExportScan,
+    store: EvaluationStore,
+    submissions: dict[str, Submission],
+    status_store: StatusChangeStore,
+) -> list[ImageRecord]:
     """Render the filters and return the records that pass them."""
     labels = {r.question_name: r.question_label for r in scan.records}
-    cols = st.columns([3, 1, 2])
+    cols = st.columns([3, 1, 2, 2])
     questions = cols[0].multiselect(
         "Questions",
         options=list(labels),
@@ -333,13 +390,21 @@ def filtered_records(scan: ExportScan, store: EvaluationStore) -> list[ImageReco
     submitters = cols[2].multiselect(
         "Submitted by", people, placeholder="Everyone", key="filter_submitters"
     )
-    return [
+    validation = cols[3].selectbox("Kobo validation", VALIDATION_FILTERS, key="filter_validation")
+    statuses = {key: status_store.effective_status(s) for key, s in submissions.items()}
+    records = [
         r
         for r in scan.records
         if (not questions or r.question_name in questions)
         and (status == "All" or status_of(r, store) == status)
         and (not submitters or r.submitted_by in submitters)
+        and _validation_match(validation, statuses[submission_key(r)])
     ]
+    matching = len({submission_key(r) for r in records})
+    st.caption(f"{matching} submissions · {len(records)} images match the filters.")
+    if not scan.has_validation_column:
+        st.info(NO_VALIDATION_COLUMN)
+    return records
 
 
 def navigation(records: list[ImageRecord], store: EvaluationStore) -> int:
@@ -403,9 +468,12 @@ def render_image(record: ImageRecord, client: KoboImageClient, upcoming: list[st
             executor.submit(_prefetch, client, url)
 
 
-def render_details(record: ImageRecord) -> None:
+def render_details(record: ImageRecord, submission: Submission, status: ValidationStatus) -> None:
     """Show where the image comes from (form, data file, submission, question)."""
     st.subheader(record.question_label)
+    validation = status.display
+    if submission.export_raw and submission.export_status is ValidationStatus.NONE:
+        validation = f"{validation} ({submission.export_raw})"
     rows = {
         "Question name": record.question_name,
         "Question group": record.question_group or "-",
@@ -414,6 +482,7 @@ def render_details(record: ImageRecord) -> None:
         "Submission ID": record.submission_id,
         "Submitted by": record.submitted_by or "-",
         "Submission time": record.submission_time or "-",
+        "Kobo validation": validation,
         "Image file": record.image_file_name or "-",
     }
     st.markdown("\n".join(f"- **{k}:** {v}" for k, v in rows.items()))
@@ -525,6 +594,7 @@ def render_evaluation_form(
             )
         )
         st.session_state.target_key = next_key if save_next and next_key else record.key
+        st.session_state[LAST_SAVED_KEY] = record.key
         st.rerun()
 
     if current:
@@ -622,6 +692,7 @@ def _export_block(
     store: EvaluationStore,
     evaluator: str,
     catalogue: ReasonCatalogue,
+    status_store: StatusChangeStore,
 ) -> None:
     """Save the Excel report directly into a local folder (no browser download)."""
     if "report_dir" not in st.session_state:
@@ -638,6 +709,7 @@ def _export_block(
                 evaluator=evaluator,
                 include_pending=include_pending,
                 reasons=report_reasons(catalogue, store.evaluations.values()),
+                status_changes=status_store,
             )
             try:
                 path = save_report(content, st.session_state["report_dir"], form.file_name)
@@ -716,14 +788,262 @@ def render_report_section(
     store: EvaluationStore,
     evaluator: str,
     catalogue: ReasonCatalogue,
+    status_store: StatusChangeStore,
 ) -> None:
     """Sidebar section "4. Report": local export and resume from a previous report."""
     with st.sidebar:
         st.header("4. Report")
-        _export_block(form, scan, store, evaluator, catalogue)
+        _export_block(form, scan, store, evaluator, catalogue, status_store)
         st.divider()
         _import_block(scan, store, catalogue)
         st.caption(f"Evaluations autosave to `{store.path}`.")
+
+
+# --------------------------------------------------------------------------- Kobo validation
+def validation_client() -> KoboValidationClient:
+    """Client that changes validation statuses with the current session (patched in tests)."""
+    return KoboValidationClient(current_session())
+
+
+def resolve_project(scan: ExportScan) -> tuple[KoboProject | None, str | None]:
+    """Kobo project of the export: from its image links, else typed in the sidebar."""
+    project = project_from_records(scan.records)
+    if project is not None:
+        return project, None
+    session = current_session()
+    default = (
+        session.server if session else kobo_auth.detect_server([r.image_url for r in scan.records])
+    )
+    with st.sidebar:
+        text = st.text_input(
+            "Kobo project",
+            key="kobo_project",
+            placeholder="https://kf.kobotoolbox.org/#/forms/<uid>/data",
+            help="The image links of this export do not identify the Kobo project. Paste the "
+            "project link (or its uid) to change validation statuses.",
+        )
+    if not text.strip():
+        return None, None
+    try:
+        return project_from_text(text, default), None
+    except StatusUpdateError as exc:
+        return None, exc.message
+
+
+def _status_blocker(
+    project: KoboProject | None, project_error: str | None, submission: Submission
+) -> str | None:
+    if project is None and project_error:
+        return project_error
+    try:
+        validation_client().check(project, submission.submission_id)
+    except StatusUpdateError as exc:
+        return exc.message
+    return None
+
+
+def _apply_status(
+    project: KoboProject,
+    submission: Submission,
+    status: ValidationStatus,
+    current: ValidationStatus,
+    status_store: StatusChangeStore,
+    evaluator: str,
+) -> None:
+    st.session_state.pop(PENDING_STATUS_KEY, None)
+    try:
+        applied = validation_client().set_status(project, submission.submission_id, status)
+    except StatusUpdateError as exc:
+        if exc.kind is StatusUpdateErrorKind.ACCESS_EXPIRED:
+            sign_out(EXPIRED_MESSAGE)
+            st.rerun()
+        st.error(exc.message)
+        return
+    status_store.record(
+        StatusChange(
+            submission_id=submission.submission_id,
+            asset_uid=project.asset_uid,
+            server=project.server.base_url,
+            status=applied.status,
+            previous=current,
+            kobo_user=applied.kobo_user,
+            evaluator=evaluator.strip(),
+            changed_at=applied.changed_at,
+        )
+    )
+    st.session_state[STATUS_MESSAGE_KEY] = (
+        f"Submission {submission.submission_id} set to {applied.status.value} in Kobo."
+    )
+    st.rerun()
+
+
+def render_submission_panel(
+    submission: Submission,
+    store: EvaluationStore,
+    status_store: StatusChangeStore,
+    project: KoboProject | None,
+    project_error: str | None,
+    evaluator: str,
+) -> None:
+    """Kobo validation status of the current submission and confirmed status changes."""
+    current = status_store.effective_status(submission)
+    change = status_store.get(submission.submission_id) if submission.submission_id else None
+    review = review_state(submission, store)
+    with st.container(border=True):
+        line = (
+            f"**Submission {submission.submission_id or '-'}** · Kobo validation: "
+            f"**{current.display}**"
+        )
+        if change is not None:
+            line += f" · set in tool by {change.kobo_user} at {change.changed_at}"
+        st.markdown(line)
+        done = review.total - review.unevaluated
+        st.caption(
+            f"Review: {done}/{review.total} images evaluated · {len(review.invalid)} Invalid"
+        )
+        if message := st.session_state.pop(STATUS_MESSAGE_KEY, None):
+            st.success(message)
+        blocker = _status_blocker(project, project_error, submission)
+        allowed = allowed_statuses(current, review)
+        if blocker:
+            st.caption(blocker)
+        if current is not ValidationStatus.APPROVED and not review.fully_valid:
+            if review.unevaluated:
+                st.caption(
+                    f"{review.unevaluated} image(s) of this submission are not evaluated yet."
+                )
+            if review.invalid:
+                labels = ", ".join(dict.fromkeys(r.question_label for r in review.invalid))
+                st.caption(f"Approval needs every image Valid; Invalid: {labels}.")
+        cols = st.columns(len(SETTABLE))
+        for col, status in zip(cols, SETTABLE, strict=True):
+            if col.button(
+                STATUS_BUTTONS[status],
+                key=f"status_{status.name}_{submission.key}",
+                disabled=bool(blocker) or status not in allowed,
+                width="stretch",
+            ):
+                st.session_state[PENDING_STATUS_KEY] = (submission.key, status.value)
+        pending = st.session_state.get(PENDING_STATUS_KEY)
+        if not pending or pending[0] != submission.key or blocker or project is None:
+            return
+        status = ValidationStatus(pending[1])
+        if status not in allowed:
+            st.session_state.pop(PENDING_STATUS_KEY, None)
+            return
+        st.warning(
+            f"Set submission {submission.submission_id} to **{status.value}** in Kobo "
+            f"project {project.asset_uid}?"
+        )
+        confirm, cancel = st.columns(2)
+        if confirm.button("Confirm", key="status_confirm", type="primary", width="stretch"):
+            _apply_status(project, submission, status, current, status_store, evaluator)
+        if cancel.button("Cancel", key="status_cancel", width="stretch"):
+            st.session_state.pop(PENDING_STATUS_KEY, None)
+            st.rerun()
+
+
+def render_back_to_reviewed(
+    submissions: dict[str, Submission],
+    store: EvaluationStore,
+    status_store: StatusChangeStore,
+    current_key: str,
+    records_by_key: dict[str, ImageRecord],
+) -> None:
+    """After "Save & next" left a submission fully reviewed, offer to go back to it."""
+    saved = records_by_key.get(st.session_state.get(LAST_SAVED_KEY) or "")
+    if saved is None:
+        return
+    key = submission_key(saved)
+    submission = submissions.get(key)
+    if submission is None or key == current_key:
+        return
+    status = status_store.effective_status(submission)
+    if status is ValidationStatus.APPROVED or not review_state(submission, store).complete:
+        return
+    st.info(
+        f"All images of submission {submission.submission_id or key} are evaluated. "
+        "Go back to it to set its Kobo validation status."
+    )
+    if st.button("↩ Back to that submission", key="back_to_reviewed"):
+        st.session_state.target_key = saved.key
+        st.session_state.pop(LAST_SAVED_KEY, None)
+        st.rerun()
+
+
+# --------------------------------------------------------------------------- downloads
+def _run_plan(plan: DownloadPlan) -> None:
+    try:
+        check_destination(plan.destination)
+    except DownloadError as exc:
+        st.session_state[DOWNLOAD_RESULT_KEY] = ("error", exc.message, [])
+        return
+    if not plan.items:
+        st.session_state[DOWNLOAD_RESULT_KEY] = ("info", "There are no images to download.", [])
+        return
+    bar = st.progress(0.0, text=f"Downloading 0 of {len(plan.items)}...")
+
+    def progress(done: int, total: int) -> None:
+        bar.progress(done / total, text=f"Downloading {done} of {total}...")
+
+    result = run_download(plan, image_client().fetch_original, progress)
+    failures = [f"{item.relative_path}: {message}" for item, message in result.failed]
+    level = "warning" if result.failed else "success"
+    st.session_state[DOWNLOAD_RESULT_KEY] = (
+        level,
+        f"{result.summary} Folder: {plan.destination}",
+        failures,
+    )
+    if any(message == EXPIRED_MESSAGE for _, message in result.failed):
+        sign_out(EXPIRED_MESSAGE)
+
+
+def render_download_section(
+    scan: ExportScan, store: EvaluationStore, current_submission: str | None
+) -> None:
+    """Sidebar section to save original images into a local folder."""
+    with st.sidebar.expander("Download images"):
+        if "download_dir" not in st.session_state:
+            st.session_state["download_dir"] = str(DOWNLOAD_DIR.expanduser().resolve())
+        st.text_input("Destination folder", key="download_dir")
+        destination = Path(st.session_state["download_dir"].strip() or ".")
+        signed_in = current_session() is not None
+        if not signed_in:
+            st.caption("Sign in to Kobo to download images.")
+        if st.button(
+            "Download this submission",
+            key="download_current",
+            width="stretch",
+            disabled=not signed_in or current_submission is None,
+        ):
+            _run_plan(
+                plan_download(
+                    scan.records,
+                    DownloadScope.CURRENT_SUBMISSION,
+                    store,
+                    destination,
+                    current_submission,
+                )
+            )
+        choice = st.radio(
+            "Bulk download",
+            [DownloadScope.ALL.value, DownloadScope.VALID_ONLY.value],
+            key="download_scope",
+        )
+        plan = plan_download(scan.records, DownloadScope(choice), store, destination)
+        st.caption(f"{plan.submissions} submissions · {len(plan.items)} images")
+        if st.button(
+            "Download images", key="download_bulk", width="stretch", disabled=not signed_in
+        ):
+            _run_plan(plan)
+        outcome = st.session_state.get(DOWNLOAD_RESULT_KEY)
+        if outcome:
+            level, message, failures = outcome
+            {"error": st.error, "info": st.info, "warning": st.warning, "success": st.success}[
+                level
+            ](message)
+            if failures:
+                st.markdown("\n".join(f"- {line}" for line in failures[:50]))
 
 
 def main() -> None:
@@ -751,21 +1071,33 @@ def main() -> None:
     if catalogue.load_error and not st.session_state.get(REASON_WARNED_KEY):
         st.session_state[REASON_WARNED_KEY] = True
         st.warning(catalogue.load_error)
+    status_store = StatusChangeStore(EVALUATIONS_DIR, form.file_name, scan.records[0].data_file)
+    if status_store.load_error and not st.session_state.get(STATUS_WARNED_KEY):
+        st.session_state[STATUS_WARNED_KEY] = True
+        st.warning(status_store.load_error)
+    submissions = group_submissions(scan.records)
+    project, project_error = resolve_project(scan)
     st.caption(
         f"**Form:** {form.title} (`{form.file_name}`) · **Data:** `{scan.records[0].data_file}`"
     )
     render_summary(form, scan, store)
-    render_report_section(form, scan, store, evaluator, catalogue)
+    render_report_section(form, scan, store, evaluator, catalogue, status_store)
     render_manage_reasons(catalogue)
     st.divider()
 
-    records = filtered_records(scan, store)
+    records = filtered_records(scan, store, submissions, status_store)
     if not records:
+        render_download_section(scan, store, None)
         st.info("No images match the current filters.")
         return
     pos = navigation(records, store)
     record = records[pos]
+    submission = submissions[submission_key(record)]
+    render_download_section(scan, store, submission.key)
     st.caption(f"Image {pos + 1} of {len(records)} in the current selection")
+    render_back_to_reviewed(
+        submissions, store, status_store, submission.key, {r.key: r for r in scan.records}
+    )
 
     client = image_client()
     upcoming = [r.image_url for r in records[pos + 1 : pos + 1 + PREFETCH_AHEAD]]
@@ -773,7 +1105,8 @@ def main() -> None:
     with left:
         render_image(record, client, upcoming)
     with right:
-        render_details(record)
+        render_details(record, submission, status_store.effective_status(submission))
+        render_submission_panel(submission, store, status_store, project, project_error, evaluator)
         next_key = records[pos + 1].key if pos + 1 < len(records) else None
         render_evaluation_form(record, store, evaluator, next_key, catalogue)
 

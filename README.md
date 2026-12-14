@@ -28,9 +28,14 @@ properly. **Evaluate Kobo Form Images** is a local web app that lets an evaluato
 3. Look at every collected image with its context and mark it **Valid** or **Invalid** — an
    invalid image needs one or more reasons (four built-in ones plus any reason you add),
    plus optional comments.
-4. **Save an Excel report** to a local folder that links every evaluation to its form, data
-   file, row, submission, question and image.
-5. **Resume** later — on another day, computer or by another evaluator — by importing a
+4. **Filter by Kobo validation status** (*Approved* / *Pending approval*) and, once a
+   submission is reviewed, **set its status in Kobo** — *Approved* (only when every image is
+   *Valid*), *Not approved* or *On hold* — without opening the Kobo website.
+5. **Download the original images** of a submission, of the whole export or only the *Valid*
+   ones into a folder of your computer.
+6. **Save an Excel report** to a local folder that links every evaluation to its form, data
+   file, row, submission, question and image, with the submission's current Kobo status.
+7. **Resume** later — on another day, computer or by another evaluator — by importing a
    previously exported report.
 
 ## 📑 Table of contents
@@ -41,6 +46,8 @@ properly. **Evaluate Kobo Form Images** is a local web app that lets an evaluato
 - [Getting started](#-getting-started)
 - [Using the interface](#️-using-the-interface)
 - [Kobo account](#-kobo-account)
+- [Kobo validation status](#-kobo-validation-status)
+- [Downloading images](#-downloading-images)
 - [Reports: export and resume](#-reports-export-and-resume)
 - [Excel report reference](#-excel-report-reference)
 - [Configuration](#️-configuration)
@@ -62,6 +69,8 @@ properly. **Evaluate Kobo Form Images** is a local web app that lets an evaluato
 | Your own reasons | Add invalid reasons that are not in the list; they are kept on this computer for every form and get their own report column. |
 | Autosave | Every decision is saved immediately; reopening the same form and export continues where you left off. |
 | Local report | Excel report saved straight into a folder you choose — never overwritten. |
+| Kobo validation status | Filter submissions by their Kobo status (*Approved* / *Pending approval*) and set *Approved*, *Not approved* or *On hold* in Kobo from the app, after confirmation. |
+| Image download | Save the original photos of a submission, of all images or of the *Valid* ones into a folder of your computer — never overwritten. |
 | Resume from a report | Import a previous report: evaluations are restored and merged (newer wins, nothing deleted) and the viewer jumps to the next pending image. |
 
 ## ⚙️ How it works
@@ -78,6 +87,11 @@ flowchart LR
     E --> A[("Autosave<br/>evaluations/*.json")]
     A --> X["Excel report<br/>(exports/)"]
     X -. "Import report" .-> A
+    E --> S["Submission review<br/>(all images Valid?)"]
+    S -- "Confirm" --> KS["Kobo validation status<br/>Approved / Not approved / On hold"]
+    KS --> L[("evaluations/validation/*.json")]
+    L --> X
+    K --> O["Original images<br/>(downloads/)"]
 ```
 
 1. **Inputs.** You provide the XLSForm used in the field and the Excel data export downloaded
@@ -99,6 +113,12 @@ flowchart LR
    `evaluations/<form>__<data export>.json`. Reopening the same form and export restores it.
 6. **Report and resume.** The Excel report is written to a local folder. Importing a report
    later restores its evaluations into the autosave, keeping the newest decision for each image.
+7. **Kobo validation status.** Image records are grouped by submission (main sheet and repeat
+   sheets together). The status comes from the export's `_validation_status` column; when you
+   change it from the app, the app sends **only that status** to Kobo with your signed-in account,
+   after you confirm, and remembers the change in `evaluations/validation/`.
+8. **Downloads.** Original photos are fetched from Kobo with your account and saved under
+   `<folder>/<form>/<submission>/`, never overwriting existing files.
 
 ## 🚀 Getting started
 
@@ -107,7 +127,8 @@ flowchart LR
 - [Python 3.13+](https://www.python.org/downloads/)
 - [`uv`](https://docs.astral.sh/uv/getting-started/installation/)
 - [Git](https://git-scm.com/); GNU `make` is optional (every `make` command has an alternative below)
-- A **KoboToolbox account** with access to the project whose images you will review
+- A **KoboToolbox account** with access to the project whose images you will review (and the
+  *Validate submissions* permission if you will change validation statuses from the app)
 
 ### Installation
 
@@ -159,7 +180,8 @@ press `Ctrl+C` in it to stop the app.
 │ 2. Collected data               │ │ Counters: Image questions in form · Images collected │
 │    Data export           [▾]    │ │           Valid · Invalid · Pending                  │
 │ 3. Kobo account                 │ │ Progress bar: "N of M images evaluated"              │
-│    Server [▾]                   │ │ Filters: Questions · Status · Submitted by           │
+│    Server [▾]                   │ │ Filters: Questions · Status · Submitted by ·         │
+│                                 │ │          Kobo validation                             │
 │    [Username & password|API key]│ │ Navigation: ⏮ First · ◀ Previous · Image # ·         │
 │ Evaluator name          [____]  │ │             Next ▶ · Next pending ⏭                  │
 │ 4. Report                       │ │ ┌ Image ─────────────┐ ┌ Details + Evaluation ────┐ │
@@ -168,6 +190,8 @@ press `Ctrl+C` in it to stop the app.
 │    Previous report (.xlsx)      │ │ │                    │ │ Is the image valid?       │ │
 │    ⤴ Import report              │ │ └────────────────────┘ │ reasons · New reason      │ │
 │ Manage invalid reasons     [▸]  │ │                        │ comments · Add · Save     │ │
+│ Download images            [▸]  │ │                        │ Submission · Kobo status  │ │
+│                                 │ │                        │ ✅ Approve ⛔ Not appr. ⏸ │ │
 └─────────────────────────────────┘ └─────────────────────────────────────────────────────┘
 ```
 
@@ -188,15 +212,16 @@ press `Ctrl+C` in it to stop the app.
    collected and how many are `Valid`, `Invalid` and `Pending`; the progress bar shows
    "N of M images evaluated".
 6. **Filter** (optional) — `Questions` (one or more image questions), `Status`
-   (`All`, `Pending`, `Valid`, `Invalid`) and `Submitted by` (enumerators). The navigation works
+   (`All`, `Pending`, `Valid`, `Invalid`), `Submitted by` (enumerators) and `Kobo validation`
+   (`All`, `Approved`, `Pending approval`). The navigation works
    inside the filtered selection; the caption shows "Image N of M in the current selection".
 7. **Navigate** — `⏮ First`, `◀ Previous`, `Next ▶`, type a number in `Image #`, or
    `Next pending ⏭` to jump to the next image without an evaluation.
 8. **Look at the image** — it is shown large on the left with the link
    `Open original attachment in Kobo` (full resolution in Kobo; requires being logged in to Kobo
    in your browser). On the right you see the question label and the details: question name and
-   group, data sheet and row, repeat index, submission ID, submitted by, submission time and image
-   file name. `All data of this row` shows every other value of that row of the export (e.g. tree
+   group, data sheet and row, repeat index, submission ID, submitted by, submission time, Kobo
+   validation status and image file name. `All data of this row` shows every other value of that row of the export (e.g. tree
    codes) to help you judge the image.
 9. **Evaluate** — in the **Evaluation** box:
    - `Is the image valid?` → `Valid` or `Invalid`.
@@ -217,9 +242,15 @@ press `Ctrl+C` in it to stop the app.
      `Select at least one reason for an invalid image.`
    - A saved image shows "Saved as … by … at … UTC."; `🗑️ Clear this evaluation` removes it.
      Choosing *Valid* ignores any ticked reason.
-10. **Export the report and resume later** — sidebar **4. Report**, see
+10. **Set the Kobo validation status** — in the submission panel under the details, when the
+    review of the submission is complete, press `✅ Approve in Kobo` (only if every image is
+    *Valid*), `⛔ Not approved` or `⏸ On hold` and then `Confirm`. See
+    [Kobo validation status](#-kobo-validation-status).
+11. **Download images** (optional) — sidebar **Download images**, see
+    [Downloading images](#-downloading-images).
+12. **Export the report and resume later** — sidebar **4. Report**, see
     [Reports: export and resume](#-reports-export-and-resume).
-11. **Manage your reasons** — sidebar **Manage invalid reasons**: the four built-in reasons are
+13. **Manage your reasons** — sidebar **Manage invalid reasons**: the four built-in reasons are
     listed as `default` and cannot be changed. For each custom reason you can type a new name and
     press `Rename` (images already saved with it are updated), or press `Hide` to stop offering it
     for new images (`Restore` brings it back). A hidden reason stays ticked on the images that use
@@ -256,6 +287,65 @@ KoboToolbox keeps image attachments private, so the app needs your Kobo access t
 **Privacy.** The API key is kept only in memory for your browser session and is sent only to the
 Kobo server you signed in to (never to any other website). Neither the password nor the key is
 written to evaluations, reports, logs or the repository.
+
+## ✅ Kobo validation status
+
+Kobo's *Data* table has a **Validation** column (`Approved`, `Not approved`, `On hold` or empty).
+The app reads it from the data export.
+
+**Filter.** Next to the other filters, `Kobo validation` offers `All`, `Approved` and
+`Pending approval` (every submission that is not *Approved*: empty, *On hold* or *Not approved*).
+Below the filters: `<n> submissions · <m> images match the filters.` If the export has no
+validation column, every submission counts as pending and the app says so.
+
+**Submission panel.** Under the image details the app shows the submission's status
+(`Kobo validation: …`, plus `set in tool by <user> at <time>` when you changed it here) and the
+review progress (`Review: 3/4 images evaluated · 1 Invalid`). Three buttons change the status in
+Kobo:
+
+| Button | When it is available |
+|--------|----------------------|
+| `✅ Approve in Kobo` | Only when **every image of the submission is evaluated and Valid** |
+| `⛔ Not approved` | Any time |
+| `⏸ On hold` | Any time (also to undo an approval) |
+
+The current status is never offered. Every change asks for confirmation
+(`Set submission <id> to <status> in Kobo project <uid>?` → `Confirm` / `Cancel`); only
+`Confirm` contacts Kobo. On success: `Submission <id> set to <status> in Kobo.` The app changes
+**only** the validation status — never any other data of the submission.
+
+- You must be signed in (see [Kobo account](#-kobo-account)) and your Kobo account needs the
+  **Validate submissions** permission on the project.
+- The project is recognised from the image links of the export. With older exports whose links
+  do not identify it, a `Kobo project` field appears in the sidebar: paste the project link
+  (e.g. `https://kf.kobotoolbox.org/#/forms/<uid>/data`) or its uid.
+- If you used `Save & next` on the last image of a submission, the app offers
+  `↩ Back to that submission` so you can set its status.
+- Changes are remembered on this computer (`evaluations/validation/<form>__<data>.json`) and shown
+  after a restart. A **newer export** always shows Kobo's current statuses, including changes made
+  by colleagues.
+
+## 📥 Downloading images
+
+In the sidebar expander **Download images**:
+
+1. `Destination folder` — any folder of your computer (created if needed). Default `downloads/`
+   in the project (or `IMAGE_DOWNLOAD_DIR`; git-ignored).
+2. `Download this submission` — the images of the submission you are viewing, or
+   `Bulk download`: `All images` of the export or `Only Valid images` (images you evaluated
+   *Valid*; Invalid and not-yet-evaluated images are left out). The caption shows how many
+   submissions and images the choice covers. Then press `Download images`.
+
+Files are the **original** photos stored in Kobo (not the resized preview), organised so each one
+traces back to its source:
+
+```text
+<destination>/<form>/<submission id>/<question>[__r<repeat index>]__<original file name>
+```
+
+Existing files are **never overwritten**: downloading again into the same folder skips the files
+already there (`Saved N, skipped M (already in the folder), failed K.`). Images that cannot be
+downloaded are listed with the reason; the others are still saved. You must be signed in.
 
 ## 📤 Reports: export and resume
 
@@ -320,7 +410,7 @@ importing the same report twice changes nothing.
 | Group | Columns |
 |-------|---------|
 | Source | `Form file`, `Form title`, `Data file`, `Data sheet`, `Data row (Excel)` |
-| Submission | `Submission ID`, `Submission UUID`, `Submission time`, `Submitted by`, `Kobo validation status`, `Repeat index`, `Parent table`, `Parent index` |
+| Submission | `Submission ID`, `Submission UUID`, `Submission time`, `Submitted by`, `Kobo validation status` (current status, including changes made in the app), `Validation set in tool`, `Validation set by`, `Validation set at (UTC)`, `Repeat index`, `Parent table`, `Parent index` |
 | Question | `Question name`, `Question label`, `Question group`, `Export column` |
 | Image | `Image file name`, `Image URL`, `Image key` |
 | Evaluation | `Evaluation status` (`Valid` / `Invalid` / `Pending`), `Reason: Low lighting`, `Reason: Too bright / overexposed`, `Reason: Out of focus / blurry`, `Reason: Invalid image content`, then one `Reason: <name>` column per custom reason (each `Yes` or empty), `Invalid reasons`, `Comments`, `Evaluator`, `Evaluated at (UTC)` |
@@ -348,9 +438,10 @@ never committed).
 | `CUSTOM_REASONS_FILE` | `<EVALUATIONS_DIR>/custom_reasons.json` | File that keeps your custom invalid reasons |
 | `IMAGE_CACHE_DIR` | `.cache/images` | Downloaded image cache (`make clean-cache` empties it) |
 | `REPORTS_DIR` | `exports` | Default *Save to folder* for reports |
+| `IMAGE_DOWNLOAD_DIR` | `downloads` | Default *Destination folder* for image downloads |
 
-Field data never enters Git: `forms/`, `data/`, `evaluations/`, `exports/`, `.cache/`, `*.xlsx` and
-`.env` are ignored.
+Field data never enters Git: `forms/`, `data/`, `evaluations/`, `exports/`, `downloads/`,
+`.cache/`, `*.xlsx` and `.env` are ignored.
 
 ## 🩺 Troubleshooting
 
@@ -370,6 +461,11 @@ Field data never enters Git: `forms/`, `data/`, `evaluations/`, `exports/`, `.ca
 | `N rows were rejected` / `N evaluated rows did not match any image in this export.` | Edited rows, or a report from another export | Expand the list; load the matching export |
 | `Could not read the custom reasons file (…)` | `custom_reasons.json` was edited by hand or damaged | Only the built-in reasons are shown and the file is left as it is. Fix the file or restore a backup; if you add a reason, the damaged file is kept as `custom_reasons.json.unreadable-<date>` |
 | `'<name>' already exists.` / `Reason names …` | The new reason repeats an existing one or breaks the name rules | Tick the existing reason, or choose a shorter name without `;` |
+| `Your Kobo account cannot validate submissions of this project. …` | Missing *Validate submissions* permission | Ask the project owner to grant it |
+| `This project is on <server>. Sign in to that server …` | Signed in to another Kobo server | Sign out and sign in to the project's server |
+| `This export does not identify the Kobo project. …` / `Enter the Kobo project link …` | Old export whose image links have no project id | Paste the project link or uid in `Kobo project` |
+| `Kobo answered unexpectedly; the status may not have changed. …` | Unusual answer from Kobo | Check the status in Kobo's *Data* table and retry |
+| `The folder '<path>' cannot be used: …` | The download destination is a file, read-only or invalid | Choose another folder |
 | `uv run` hangs or packages go to another environment | Global `UV_PROJECT_ENVIRONMENT` or no access to PyPI | Use `.\.venv\Scripts\evaluate-kobo-images.exe` or `make run` |
 
 ## ✅ Quality checks
@@ -398,6 +494,10 @@ evaluate_kobo_form_images/
 │   ├── kobo_auth.py      # Kobo sign-in (password / API key), in-memory session
 │   ├── kobo_client.py    # image download (key only to the Kobo server) + cache
 │   ├── evaluation.py     # evaluation model, autosave and merge
+│   ├── reasons.py        # invalid-reason rules and the custom-reason catalogue
+│   ├── validation.py     # Kobo validation statuses, submissions, local status changes
+│   ├── kobo_validation.py # change a submission's validation status in Kobo
+│   ├── image_download.py # download original images to a folder (never overwrite)
 │   ├── report.py         # Excel report and local saving
 │   └── report_import.py  # import a previous report (resume)
 ├── tests/                # automated tests (synthetic data only)
@@ -406,7 +506,7 @@ evaluate_kobo_form_images/
 ├── .env.example          # optional configuration template
 ├── Makefile · pyproject.toml · uv.lock
 ├── LICENSE
-└── (local only, git-ignored) forms/ data/ evaluations/ exports/ .cache/ .env
+└── (local only, git-ignored) forms/ data/ evaluations/ exports/ downloads/ .cache/ .env
 ```
 
 ## 📄 License
