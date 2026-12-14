@@ -4,8 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from openpyxl import Workbook
+
 from evaluate_kobo_form_images.kobo_export import scan_export
 from evaluate_kobo_form_images.xlsform import parse_xlsform
+from tests.conftest import URL
 
 
 def test_scan_export_extracts_one_record_per_image_url(form_path: Path, export_path: Path) -> None:
@@ -61,3 +64,27 @@ def test_record_keys_are_stable_between_scans(form_path: Path, export_path: Path
     first = [r.key for r in scan_export(export_path, form).records]
     second = [r.key for r in scan_export(export_path, form).records]
     assert first == second
+
+
+def test_scan_export_detects_validation_column(form_path: Path, tmp_path: Path) -> None:
+    # Arrange
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.append(["farm_photo", "farm_photo_URL", "_id", "_uuid", "_validation_status"])
+    sheet.append(["f.jpg", URL.format(sub=7, n=0), 7, "uuid-7", "validation_status_on_hold"])
+    path = tmp_path / "with_status.xlsx"
+    workbook.save(path)
+
+    # Act
+    scan = scan_export(path, parse_xlsform(form_path))
+
+    # Assert
+    assert scan.has_validation_column is True
+    assert scan.records[0].validation_status == "validation_status_on_hold"
+
+
+def test_scan_export_without_validation_column(form_path: Path, export_path: Path) -> None:
+    scan = scan_export(export_path, parse_xlsform(form_path))
+
+    assert scan.has_validation_column is False

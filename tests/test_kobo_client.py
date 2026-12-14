@@ -117,3 +117,48 @@ def test_cached_image_is_served_without_session_or_http(tmp_path: Path) -> None:
     # Assert
     assert anonymous.is_cached(KF_URL)
     assert anonymous.fetch(KF_URL) == first
+
+
+# --------------------------------------------------------------------------- originals
+def test_fetch_original_returns_bytes_unchanged_without_cache(tmp_path: Path) -> None:
+    # Arrange
+    original = _png(4000, 2000)
+    http = FakeHttp(queue=[FakeResponse(200, content=original)])
+    cache = tmp_path / "cache"
+    client = KoboImageClient(_session(), cache, http=http)
+
+    # Act
+    data = client.fetch_original(KF_URL)
+
+    # Assert
+    assert data == original
+    assert http.calls[0].headers == {"Authorization": f"Token {TOKEN}"}
+    assert list(cache.iterdir()) == []
+
+
+def test_fetch_original_never_sends_token_to_other_hosts(tmp_path: Path) -> None:
+    http = FakeHttp(queue=[FakeResponse(200, content=b"x")])
+
+    _client(tmp_path, http).fetch_original(EU_URL)
+
+    assert http.calls[0].headers == {}
+
+
+@pytest.mark.parametrize(
+    ("response", "signed_in", "reason"),
+    [
+        (FakeResponse(401), True, FetchFailure.ACCESS_EXPIRED),
+        (FakeResponse(404), True, FetchFailure.NO_ACCESS),
+        (requests.ConnectionError("down"), True, FetchFailure.UNREACHABLE),
+        (FakeResponse(403), False, FetchFailure.NOT_SIGNED_IN),
+    ],
+)
+def test_fetch_original_maps_failures(
+    tmp_path: Path, response: FakeResponse | Exception, signed_in: bool, reason: FetchFailure
+) -> None:
+    http = FakeHttp(queue=[response])
+
+    with pytest.raises(ImageFetchError) as info:
+        _client(tmp_path, http, signed_in).fetch_original(KF_URL)
+
+    assert info.value.reason is reason

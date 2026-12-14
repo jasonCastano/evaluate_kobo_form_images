@@ -35,7 +35,9 @@ question and image.
 ### Non-purpose
 
 - It is **not** an automatic image-quality classifier (all decisions are human).
-- It does **not** edit Kobo data, change validation statuses or upload anything to Kobo.
+- It does **not** edit Kobo submission data or upload anything to Kobo; the only change it
+  makes in Kobo is a submission's validation status, one submission per confirmed action
+  (Principle IX).
 - It is **not** a general Kobo data-cleaning or analysis tool.
 
 ## 2. Scope
@@ -57,6 +59,12 @@ question and image.
   local folder chosen in the UI (default `exports/`), never overwriting earlier reports.
 - Resuming work by importing a previously exported report (merge: newer evaluation wins,
   nothing deleted; viewer continues on the next pending image).
+- Filtering submissions by their Kobo validation status (All / Approved / Pending approval).
+- Setting a submission's Kobo validation status to Approved (only when every image is Valid),
+  Not approved or On hold from the tool, after confirmation; changes recorded locally in
+  `evaluations/validation/`.
+- Downloading original images (current submission, all images, or only Valid images) to a
+  local folder (default `downloads/`), never overwriting files.
 
 ### Out of scope (for now)
 
@@ -123,6 +131,9 @@ question and image.
                                                    │
  Kobo /token/, /me/ ◄── kobo_auth.sign_in_* ──► KoboSession (memory only)
  Kobo API (token) ◄── kobo_client.KoboImageClient ◄┤  (host-scoped key + EXIF fix + resize + cache)
+                        └─ fetch_original ◄── image_download.run_download ──► downloads/ (originals)
+ Kobo validation_status (PATCH) ◄── kobo_validation.KoboValidationClient ◄┤
+                                   validation.StatusChangeStore ◄─┤  (evaluations/validation/)
                                                    │
                        app.py (Streamlit UI) ──────┤──► evaluation.EvaluationStore (JSON autosave)
                                                    │
@@ -134,9 +145,12 @@ question and image.
 | `xlsform.py` | Parse the `survey`/`settings` sheets; image questions with group/repeat paths and labels. |
 | `kobo_export.py` | Scan every sheet of a Kobo export, map `_URL` columns to questions, build `ImageRecord`s. |
 | `kobo_auth.py` | Kobo servers, sign-in (password → API key via `/token/`, key check via `/me/`), in-memory `KoboSession`. |
-| `kobo_client.py` | Host-scoped authenticated attachment download with typed failures, display JPEG conversion, disk cache. |
+| `kobo_client.py` | Host-scoped authenticated attachment download with typed failures, display JPEG conversion, disk cache, and original download. |
 | `evaluation.py` | `Verdict`, `InvalidReason`, `Evaluation` validation and `EvaluationStore` persistence. |
 | `reasons.py` | Invalid-reason name rules, the persistent custom-reason catalogue, renaming across saved evaluations and report reason columns. |
+| `validation.py` | Kobo validation statuses, grouping of image records into submissions, review state, allowed statuses and the local status-change store. |
+| `kobo_validation.py` | Kobo project identification and the validation-status `PATCH` with typed, plain-English errors. |
+| `image_download.py` | Traceable download planning and safe, never-overwriting saving of original images. |
 | `report.py` | Excel report generation and local saving (`save_report`: timestamped name, atomic write, timeout). |
 | `report_import.py` | Import of a previous report: validation, matching (key, then URL + question), merge, resume position. |
 | `app.py` | Streamlit UI (no business logic beyond orchestration). |
@@ -144,7 +158,8 @@ question and image.
 
 **Configuration** (environment or `.env`, see `.env.example`): `KOBO_API_TOKEN`,
 `KOBO_FORMS_DIR` (default `forms`), `KOBO_DATA_DIR` (`data`), `EVALUATIONS_DIR`
-(`evaluations`), `IMAGE_CACHE_DIR` (`.cache/images`), `REPORTS_DIR` (`exports`).
+(`evaluations`), `IMAGE_CACHE_DIR` (`.cache/images`), `REPORTS_DIR` (`exports`),
+`IMAGE_DOWNLOAD_DIR` (`downloads`).
 
 ## 6. Repository structure
 
@@ -277,6 +292,10 @@ git push                         # 5. push, then: gh pr create --base develop
 | 2026-11-13 | Merge stacked PRs #1 and #2 with merge commits (not squash) | Avoid rewriting a published branch; keeps human-authored commits (feature 003). Lesson: never delete the base branch of an open stacked PR (it closes the PR); retarget it to `main` first |
 | 2026-11-19 | Allow local custom invalid reasons (Principle III amended, MAJOR → 2.0.0) | Evaluators need categories beyond the four defaults, countable in the report (feature 005) |
 | 2026-11-19 | Store custom reasons in `evaluations/custom_reasons.json`, shared by all forms of the installation; never delete, only hide | Persist across restarts without tracking data in Git; old evaluations never point to a missing reason (feature 005) |
+| 2026-12-14 | Allow changing a submission's Kobo validation status from the tool (Principle IX, MINOR → 2.1.0) | Reviewers approve submissions without leaving the tool (feature 006) |
+| 2026-12-14 | Approved only when every image is Valid; Not approved / On hold anytime; each change confirmed | User decision (feature 006, Q1 = A, Q2 = C) |
+| 2026-12-14 | Store status changes per export pair in `evaluations/validation/` | Survive restarts; a newer export shows Kobo's current statuses (feature 006) |
+| 2026-12-14 | Download originals to `downloads/` (git-ignored), never overwrite | Field data protection; re-runs skip existing files (feature 006) |
 | 2026-11-12 | Field data and tokens are git-ignored | Data protection |
 | 2026-11-12 | Sign in with Kobo username/password via `/token/` (password used once, key in memory only) | Reviewers know passwords, not API keys (spec 001) |
 | 2026-11-12 | Send the API key only to the signed-in server host | Prevent token leakage |

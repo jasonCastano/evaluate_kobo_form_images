@@ -64,6 +64,7 @@ class ExportScan:
     unmapped_columns: list[str]
     missing_uploads: int
     sheets: list[str]
+    has_validation_column: bool = True
 
     def questions(self) -> list[str]:
         """Return the distinct question names in the order they first appear."""
@@ -144,6 +145,7 @@ def scan_export(
     records: list[ImageRecord] = []
     unmapped: list[str] = []
     missing_uploads = 0
+    has_validation_column = False
 
     workbook = load_workbook(source, read_only=True, data_only=True)
     try:
@@ -154,6 +156,8 @@ def scan_export(
             if not header_row:
                 continue
             header = [_to_text(value) for value in header_row]
+            if any(name in header for name in _VALIDATION_COLUMNS):
+                has_validation_column = True
             url_columns: list[tuple[int, str, int | None, ImageQuestion | None]] = []
             used: set[str] = set()
             for idx, column in enumerate(header):
@@ -228,4 +232,5 @@ def scan_export(
         unmapped_columns=unmapped,
         missing_uploads=missing_uploads,
         sheets=sheets,
+        has_validation_column=has_validation_column,
     )

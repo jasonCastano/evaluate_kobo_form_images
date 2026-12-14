@@ -1,9 +1,12 @@
 <!--
 Sync Impact Report
-- Version: 1.1.0 → 2.0.0 (2026-11-19)
-- Modified principle: III. Closed Evaluation Vocabulary → III. Controlled Evaluation Vocabulary
-  (MAJOR: principle redefined to allow local custom invalid reasons, feature 005)
-- Principles defined: I–VIII
+- Version: 2.0.0 → 2.1.0 (2026-12-14)
+- Added principle: IX. Confirmed, Minimal Kobo Writes (MINOR: the app may change a
+  submission's Kobo validation status, feature 006)
+- Modified: IV module list (+ validation, kobo_validation, image_download); Technology &
+  Data Constraints (validation-status write); Governance (I–IX)
+- Previous: 1.1.0 → 2.0.0 (2026-11-19) Principle III redefined (feature 005)
+- Principles defined: I–IX
 - Templates requiring updates: none (plan/spec/tasks templates read this file as-is)
 - Follow-up TODOs: none
 -->
@@ -45,7 +48,8 @@ report columns. Changing the defaults or the verdicts is a constitutional (MAJOR
 ### IV. Logic Outside the UI
 
 Business logic lives in tested modules (`xlsform`, `kobo_export`, `kobo_client`,
-`evaluation`, `report`). `app.py` (Streamlit) only orchestrates widgets and calls them.
+`evaluation`, `reasons`, `report`, `report_import`, `validation`, `kobo_validation`,
+`image_download`). `app.py` (Streamlit) only orchestrates widgets and calls them.
 
 ### V. Test-Backed Quality Gates (NON-NEGOTIABLE)
 
@@ -70,6 +74,14 @@ Only human maintainers appear as contributors. Commits and PRs MUST NOT include
 `Co-Authored-By:` trailers for AI assistants or bots, "Generated with ..." footers, or bot
 identities. Dependabot and any bot that commits or opens PRs stay disabled; CI never commits.
 
+### IX. Confirmed, Minimal Kobo Writes
+
+The only write the app makes to Kobo is a submission's **validation status** (`Approved`,
+`Not approved`, `On hold`), one submission per explicitly confirmed action, with the
+signed-in account's host-scoped key. No other submission data is ever changed. `Approved`
+requires every image of the submission to be evaluated `Valid`. Each change is recorded
+locally (git-ignored) with the Kobo user, the evaluator and the UTC time.
+
 ## Technology & Data Constraints
 
 - Python 3.13+, src-layout package `evaluate_kobo_form_images`, build backend `uv_build`.
@@ -77,6 +89,10 @@ identities. Dependabot and any bot that commits or opens PRs stay disabled; CI n
   are forbidden; `uv.lock` is committed. The project always uses its own `.venv`.
 - UI: Streamlit. Excel I/O: openpyxl. HTTP/images: requests + Pillow. Config: `.env`.
 - Kobo attachments are private: downloads use `Authorization: Token <KOBO_API_TOKEN>`.
+- Kobo validation statuses are changed via
+  `PATCH /api/v2/assets/<uid>/data/<id>/validation_status/` (Principle IX only).
+- Downloaded original images go to a git-ignored folder (default `downloads/`) and are never
+  overwritten.
 - Inputs are Kobo XLSForm `.xlsx` files and Kobo `.xlsx` data exports (any header mode).
 
 ## Development Workflow
@@ -94,9 +110,9 @@ identities. Dependabot and any bot that commits or opens PRs stay disabled; CI n
 ## Governance
 
 This constitution and `/CONSTITUTION.md` supersede other practices. Plans MUST pass a
-Constitution Check against Principles I–VIII; violations require explicit justification in the
+Constitution Check against Principles I–IX; violations require explicit justification in the
 plan's Complexity Tracking. Amendments: document the change and rationale in the
 `/CONSTITUTION.md` decision log, bump this version (MAJOR: principle removed/redefined;
 MINOR: principle/section added; PATCH: clarification), and update both files together.
 
-**Version**: 2.0.0 | **Ratified**: 2026-11-12 | **Last Amended**: 2026-11-19
+**Version**: 2.1.0 | **Ratified**: 2026-11-12 | **Last Amended**: 2026-12-14

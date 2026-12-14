@@ -21,6 +21,11 @@ from evaluate_kobo_form_images import __version__
 from evaluate_kobo_form_images.evaluation import Evaluation, Verdict
 from evaluate_kobo_form_images.kobo_export import ImageRecord
 from evaluate_kobo_form_images.reasons import DEFAULT_REASONS, normalize_reason, report_reasons
+from evaluate_kobo_form_images.validation import (
+    StatusChangeStore,
+    ValidationStatus,
+    parse_validation_status,
+)
 
 PENDING = "Pending"
 EVALUATIONS_SHEET = "Evaluations"
@@ -38,6 +43,9 @@ _SOURCE_COLUMNS: list[str] = [
     "Submission time",
     "Submitted by",
     "Kobo validation status",
+    "Validation set in tool",
+    "Validation set by",
+    "Validation set at (UTC)",
     "Repeat index",
     "Parent table",
     "Parent index",
@@ -74,10 +82,32 @@ _STATUS_FILL = {
 }
 
 
+def validation_cells(
+    record: ImageRecord, status_changes: StatusChangeStore | None = None
+) -> list[str]:
+    """Effective Kobo validation status of the record's submission and who set it.
+
+    Returns the ``Kobo validation status``, ``Validation set in tool``, ``Validation set by``
+    and ``Validation set at (UTC)`` cells.
+    """
+    change = (
+        status_changes.get(record.submission_id)
+        if status_changes is not None and record.submission_id
+        else None
+    )
+    if change is not None:
+        who = f"{change.kobo_user} ({change.evaluator})" if change.evaluator else change.kobo_user
+        return [change.status.value, "Yes", who, change.changed_at]
+    status, raw = parse_validation_status(record.validation_status)
+    label = raw if status is ValidationStatus.NONE else status.value
+    return [label, "", "", ""]
+
+
 def evaluation_row(
     record: ImageRecord,
     evaluation: Evaluation | None,
     reasons: Sequence[str] = DEFAULT_REASONS,
+    status_changes: StatusChangeStore | None = None,
 ) -> list[object]:
     """Return the report row for one image and its (optional) evaluation."""
     chosen = {normalize_reason(name) for name in evaluation.reasons} if evaluation else set()
@@ -91,7 +121,7 @@ def evaluation_row(
         record.submission_uuid,
         record.submission_time,
         record.submitted_by,
-        record.validation_status,
+        *validation_cells(record, status_changes),
         record.row_index,
         record.parent_table,
         record.parent_index,
@@ -127,6 +157,7 @@ def build_report(
     evaluator: str = "",
     include_pending: bool = True,
     reasons: Sequence[str] | None = None,
+    status_changes: StatusChangeStore | None = None,
 ) -> bytes:
     """Create the evaluation workbook and return it as ``.xlsx`` bytes.
 
@@ -137,7 +168,8 @@ def build_report(
         * ``Metadata``: report provenance.
 
     ``reasons`` lists the reason columns (defaults first); by default the defaults plus any
-    other reason used by an evaluation.
+    other reason used by an evaluation. ``status_changes`` supplies validation statuses set
+    from the tool (they replace the export's value of their submission).
     """
     records = list(records)
     reason_names = list(reasons) if reasons else report_reasons(None, evaluations.values())
@@ -163,7 +195,7 @@ def build_report(
             counter[normalize_reason(reason)] += 1
         if evaluation is None and not include_pending:
             continue
-        sheet.append(evaluation_row(record, evaluation, reason_names))
+        sheet.append(evaluation_row(record, evaluation, reason_names, status_changes))
         row = sheet.max_row
         status_cell = sheet.cell(row=row, column=status_col)
         status_cell.fill = _STATUS_FILL[str(status_cell.value)]
